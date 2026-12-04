@@ -1,0 +1,251 @@
+# NaviDrive agent. Every config field of NaviDriveConfig with its released value (the dataclass defaults are the same).
+_target_: navsim.agents.navidrive.navidrive_agent.NaviDriveAgent
+_convert_: 'all'
+
+config:
+  _target_: navsim.agents.navidrive.navidrive_config.NaviDriveConfig
+  _convert_: 'all'
+
+  # ---------------------------------------------------------------------------------------
+  # Inputs, output horizon and BEV grid
+  # ---------------------------------------------------------------------------------------
+  num_cams: 3                        # cam_l0, cam_f0, cam_r0
+  resize_shape: [480, 270]           # (W, H) of the resized 1920x1080 images
+  crop_offset: [0, 0]
+  image_input_size: [480, 272]       # bottom padding to a multiple of the ViT patch (16)
+  num_input_frames: 3
+  trajectory_sampling:
+    _target_: nuplan.planning.simulation.trajectory.trajectory_sampling.TrajectorySampling
+    _convert_: 'all'
+    time_horizon: 4
+    interval_length: 0.5
+  num_pose: 8
+  grid_config: {
+        "x": [0, 64, 1.0],
+        "y": [-32, 32, 1.0],
+        "z": [-3, 5, 8],
+        "depth": [1.0, 90.0, 1.0],
+        "downsample": 32,
+    }
+  pc_range: [0, -32, -5, 64, 32, 3]
+  map_pc_range: [0, -32, -3, 64, 32, 5]   # x / y must match pc_range
+  bev_h: 64
+  bev_w: 64
+  bev_decoder_upsample_scale: 1
+  lidar_min_x: 0
+  lidar_max_x: 64
+  lidar_min_y: -32
+  lidar_max_y: 32
+  preprocess_lidar_min_x: -80
+  lidar_resolution_width: 256
+  lidar_resolution_height: 512
+  bev_pixel_width: 640
+  bev_pixel_height: 640
+  bev_pixel_size: 0.25
+
+  # ---------------------------------------------------------------------------------------
+  # Scene Encoder
+  # ---------------------------------------------------------------------------------------
+  # image backbone: DINOv3 ViT-S/16 + simple feature pyramid
+  image_backbone_model: "vit_small_patch16_dinov3"
+  image_backbone_pretrained: True
+  image_pyramid_up_levels: 1
+  image_pyramid_down_levels: 2
+  backbone_output_shapes: [[34, 60], [17, 30], [9, 15], [5, 8]]
+  use_neck_feat_indices: [0, 1, 2, 3]
+  # SimpleBEV view transformer
+  view_transformer_num_z: 4
+  view_transformer_topk_cams: 8
+  view_transformer_num_layers: 4
+  view_transformer_num_heads: 8
+  view_transformer_head_dim: 32
+  view_transformer_window_size: 8
+  # BEV backbone / decoder
+  tf_d_model: 256
+  bev_backbone_input_dim: 256
+  bev_backbone_output_dim: [256, 512, 1024]
+  bev_neck_in_channels: [256, 512, 1024]
+  bev_neck_upsample_strides: [2, 4, 8]
+  bev_neck_out_channels: [128, 128, 128]
+  bev_features_channels: 256
+  bev_decoder_blocks: [256]
+  # temporal fusion: 4 m scene tokens, RoPE space-time attention over the warped past BEV
+  scene_token_patch_size: 4
+  scene_token_dim: 256
+  scene_token_num_heads: 8
+  scene_token_ffn_dim: 1024
+  scene_token_dropout: 0.0
+  scene_token_status_dim: 4
+  scene_token_rope_num_blocks: 4
+  scene_token_rope_spatial_min_wl: 2.0
+  scene_token_rope_spatial_max_wl: 64.0
+  scene_token_rope_temporal_t_pairs: 4
+  scene_token_rope_temporal_t_min_wl: 2.0
+  scene_token_rope_temporal_t_max_wl: 6.0
+  scene_token_rope_temporal_local: 5
+  # SD map: road-type raster encoder + deformable cross-attention into the current BEV
+  sd_map_dir: ${oc.env:OPENSCENE_DATA_ROOT}/annotations/sd_map
+  sd_map_num_points: 20
+  sd_map_attn_num_heads: 8
+  sd_map_attn_num_points: 8
+  sd_map_attn_dropout: 0.0
+  sd_map_aug_prob: 0.2               # training-only SD map augmentation
+  sd_map_aug_drop_rate: 0.9
+  sd_map_aug_offset_std: 3.0
+  sd_map_aug_angle_std: 5.0
+
+  # ---------------------------------------------------------------------------------------
+  # Perception heads
+  # ---------------------------------------------------------------------------------------
+  # 3D detection
+  num_bounding_boxes: 600
+  det_class_names: ['vehicle', 'pedestrian', 'traffic_cone', 'generic_object']
+  group_detr: 5                      # Group-DETR query groups in training (also the self-attention groups)
+  detection_decoder:
+    type: DetectionTransformerDecoder
+    num_layers: 4
+    return_intermediate: True
+    transformerlayers:
+      type: DetrTransformerDecoderLayer
+      attn_cfgs:
+        - { type: GroupMultiheadAttention, embed_dims: 256, num_heads: 8, dropout: 0.1 }   # group = group_detr
+        - { type: CustomMSDeformableAttention_v2, embed_dims: 256, num_levels: 1 }
+      feedforward_channels: 1024
+      ffn_dropout: 0.1
+      operation_order: ["self_attn", "norm", "cross_attn", "norm", "ffn", "norm"]
+  positional_encoding: { type: LearnedPositionalEncoding, num_feats: 128, row_num_embed: 128, col_num_embed: 128 }
+  num_reg_fcs: 2
+  detection_layer: 4
+  # occupancy
+  occ_num_classes: 18
+  occ_h: 100
+  occ_w: 128
+  occ_d: 16
+  occ_slice_h: 50
+  # object motion head
+  object_motion_num_heads: 8
+  object_motion_ffn_dim: 1024
+  object_motion_dropout: 0.0
+  object_motion_scene_self_attn_layers: 2
+
+  # ---------------------------------------------------------------------------------------
+  # Route encoding
+  # ---------------------------------------------------------------------------------------
+  route_index: ${oc.env:OPENSCENE_DATA_ROOT}/annotations/route_index/navtest.npz   # the training / evaluation configs set the split's file
+  route_num_points: 120
+
+  # ---------------------------------------------------------------------------------------
+  # IntentGuide: meta-action classifier
+  # ---------------------------------------------------------------------------------------
+  intent_guide_decoder:
+    type: TransformerLayerSequence
+    num_layers: 2
+    transformerlayers:
+      type: IntentGuideLayer
+      feedforward_channels: 1024
+      ffn_dropout: 0.1
+      attn_cfgs:
+        - { type: RouteCrossAttention, embed_dims: 256, num_heads: 8, dropout: 0.1 }   # route_cross_attn
+        - { type: MultiheadAttention, embed_dims: 256, num_heads: 8, dropout: 0.1 }    # scene_cross_attn
+      operation_order: ["route_cross_attn", "norm", "scene_cross_attn", "norm", "ffn", "norm"]
+  meta_action_label_path: ${oc.env:OPENSCENE_DATA_ROOT}/annotations/meta_action/navtrain.pkl   # with CFN-Aug: navtrain_cfn_aug.pkl
+  meta_action_label_extend_frames: 6
+
+  # ---------------------------------------------------------------------------------------
+  # IntentExpert planner: SWNet, one expert planning set per meta-action + the generalist
+  # ---------------------------------------------------------------------------------------
+  swnet_decoder:
+    type: SWNet
+    num_layers: 2                    # also the agent motion outputs (swnet_num_layers)
+    return_intermediate: True
+    transformerlayers:
+      type: SWNetLayer
+      embed_dims: 256
+      num_frame: 9
+      feedforward_channels: 1024
+      ffn_dropout: 0.1
+      attn_cfgs:
+        - { type: RoPEGlobalCrossAttention, embed_dims: 256, num_heads: 8, dropout: 0.1, num_pose: 9, rope_theta: 100.0, rope_xy_span: [64.0, 64.0] }   # global_cross_attn
+        - { type: RoPETrajSelfAttention, embed_dims: 256, num_heads: 8, dropout: 0.1, num_pose: 9, rope_theta: 100.0, rope_xy_span: [64.0, 64.0] }      # self_attn
+        - { type: RouteGatedCrossAttention, embed_dims: 256, num_heads: 8, feedforward_channels: 1024, dropout: 0.0 }                                  # route_cross_attn
+      operation_order: ["global_cross_attn", "norm", "self_attn", "norm", "route_cross_attn", "ffn", "norm"]
+  num_motion_mode: 6                 # agent motion modes of the object motion head and of SWNet
+  num_plan_anchor: 256
+  plan_input_dim: 640
+  num_filtering_agent: 30
+  det_filtering_threshold: 0.3
+  swnet_patch_kv_self_attn_layers: 2
+  swnet_patch_kv_register_tokens: 64
+  intent_expert_confidence_threshold: 0.7   # eval: meta-action confidence C < threshold -> the generalist plans
+  intent_expert_confidence_norm: 1.2        # Z of C = max(0, 1 - sum_a p_a |l_a - l_a*| / Z); uniform -> C = 0
+
+  # ---------------------------------------------------------------------------------------
+  # Safety Guardrail: critic and inference filter
+  # ---------------------------------------------------------------------------------------
+  guardrail_decoder:
+    type: SafetyGuardrailDecoder
+    num_layers: 2
+    transformerlayers:
+      type: SWNetLayer
+      embed_dims: 256
+      num_frame: 9
+      feedforward_channels: 1024
+      ffn_dropout: 0.1
+      attn_cfgs:
+        - { type: RoPEGlobalCrossAttention, embed_dims: 256, num_heads: 8, dropout: 0.1, num_pose: 9, rope_theta: 100.0, rope_xy_span: [64.0, 64.0] }   # global_cross_attn
+        - { type: RoPETrajSelfAttention, embed_dims: 256, num_heads: 8, dropout: 0.1, num_pose: 9, rope_theta: 100.0, rope_xy_span: [64.0, 64.0] }      # self_attn
+      operation_order: ["global_cross_attn", "norm", "self_attn", "norm", "ffn", "norm"]
+  guardrail_score_head_hidden_dim: 1024
+  guardrail_pwnc_head_num_layers: 2
+  guardrail_pwnc_head_hidden_dim: 1024
+  guardrail_twdac_head_num_layers: 2
+  guardrail_twdac_head_hidden_dim: 1024
+  # inference filter: keep the candidates whose predicted scores reach all four thresholds
+  guardrail_nc_threshold: 0.92
+  guardrail_dac_threshold: 0.1
+  guardrail_pwnc_threshold: 0.92
+  guardrail_twdac_threshold: 0.1
+  export_candidates: false   # eval: output every candidate's selection inputs (run_evaluation candidates_save_name)
+  # critic GT (training)
+  safety_target_metric_cache_path: ${oc.env:OPENSCENE_DATA_ROOT}/safety_gt/navtrain_metric_cache
+  safety_target_blob_dir: ${oc.env:OPENSCENE_DATA_ROOT}/safety_gt/navtrain_blob
+  safety_target_metric_cache_extra_paths: ""  # comma-separated, for the extra (CFN-Aug) training samples
+  safety_target_blob_extra_dirs: ""
+  safety_target_ray_threads: 8
+  safety_target_gpu_chunk: 4
+
+  # ---------------------------------------------------------------------------------------
+  # Losses
+  # ---------------------------------------------------------------------------------------
+  agent_class_weight: 5.0
+  agent_box_weight: 2.0
+  agent_vel_weight: 1.0
+  agent_acc_weight: 1.0
+  bev_semantic_weight: 14.0
+  bev_drivable_area_loss_weight: 14.0
+  occ_loss_weight: 30.0
+  motion_loss_weight: 1.0
+  object_motion_loss_weight: 1.0
+  trajectory_weight: 12.0
+  trajectory_cls_weight: 10.0
+  trajectory_reg_weight: 8.0
+  intent_guide_loss_weight: 0.5
+  intent_guide_focal_gamma: 2.0
+  guardrail_score_loss_weight: 1.0
+  guardrail_pwnc_loss_weight: 1.0
+  guardrail_twdac_loss_weight: 1.0
+
+  # ---------------------------------------------------------------------------------------
+  # Optimisation and training data
+  # ---------------------------------------------------------------------------------------
+  scheduler_epoch: 15                # cosine length (epochs); min lr from then on
+  warmup_epochs: 1                   # per-epoch ramp lr * (e + 1) / warmup_epochs: 1 = no ramp, the cosine starts at epoch 1
+  weight_decay: 1e-4
+  opt_paramwise_cfg:
+    name:
+      image_backbone:
+        lr_mult: 1.0
+  extra_cache_paths: ""          # extra training samples (CFN-Aug): comma-separated dataset cache roots
+  extra_cache_train_tokens: ""   # and the token list to take from them
+
+lr: 1.4e-4                       # 8 GPUs x batch 8

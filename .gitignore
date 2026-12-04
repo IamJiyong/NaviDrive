@@ -1,0 +1,6 @@
+dataset
+exp
+ckpts
+__pycache__/
+*.pyc
+.omc/

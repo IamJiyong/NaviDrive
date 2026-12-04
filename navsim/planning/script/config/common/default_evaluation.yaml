@@ -1,0 +1,5 @@
+# Cache parameters
+experiment_name: ???
+navsim_log_path: ${oc.env:OPENSCENE_DATA_ROOT}/navsim_logs/${train_test_split.data_split} # path to log annotations
+sensor_blobs_path: ${oc.env:OPENSCENE_DATA_ROOT}/sensor_blobs/${train_test_split.data_split} # path to sensor blobs
+output_dir: ${oc.env:NAVSIM_EXP_ROOT}/${experiment_name} # path where output csv is saved

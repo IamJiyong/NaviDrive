@@ -1,0 +1,5 @@
+defaults:
+  - scene_filter: navtrain
+
+data_split: trainval
+name: navtrain   # selects the per-split data files (route index)

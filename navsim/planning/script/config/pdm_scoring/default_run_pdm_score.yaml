@@ -1,0 +1,57 @@
+hydra:
+  run:
+    dir: ${output_dir}
+  output_subdir: ${output_dir}/code/hydra
+  searchpath:
+    - pkg://navsim.planning.script.config.common
+  job:
+    chdir: False
+
+defaults:
+  - default_common
+  - default_evaluation
+  - default_scoring_parameters
+  - agent: navidrive
+  - _self_
+  - override train_test_split: navtest
+
+dataloader:
+  params:
+    batch_size: 64
+    num_workers: 4
+    pin_memory: true
+    prefetch_factor: 2
+
+metric_cache_path: ${oc.env:NAVSIM_EXP_ROOT}/metric_cache   # run_metric_caching.py output
+seed: 0
+
+save_csv: null
+cache_path: ${oc.env:NAVSIM_EXP_ROOT}/data_cache/navidrive_cache_${train_test_split.data_split}   # run_dataset_caching.py output
+
+# route targets of the split (agent.config.route_index)
+agent:
+  config:
+    route_index: ${oc.env:OPENSCENE_DATA_ROOT}/annotations/route_index/${train_test_split.name}.npz
+
+trainer:
+  params:
+    max_epochs: 1
+    accelerator: gpu
+    strategy: ddp
+    precision: 16-mixed
+    num_nodes: 1
+    default_root_dir: ${output_dir}
+
+# Stage 1: Lightning inference. ckpt_path (required): a full Lightning checkpoint or {"state_dict": ...}, loaded
+# strictly. Predictions go to ${output_dir}/<test_save_name or "predictions">.pkl
+ckpt_path: null
+test_save_name: null
+candidates_save_name: null                           # also write every candidate's selection inputs to <name>.pkl
+force_cache_computation: false
+validate_only: false                                 # stop after stage 1 (predictions written, no scoring)
+
+# Stage 2: evaluation agent (inject pred_traj_path from CLI)
+eval_agent:
+  _target_: navsim.agents.load_traj_agent.LoadTrajectoryAgent
+  _convert_: 'all'
+  pred_traj_path: null

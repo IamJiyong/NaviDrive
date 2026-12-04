@@ -1,0 +1,5 @@
+defaults:
+  - scene_filter: navtest
+
+data_split: test
+name: navtest   # selects the per-split data files (route index)
